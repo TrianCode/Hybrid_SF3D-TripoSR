@@ -2,7 +2,13 @@ import argparse
 import numpy as np
 import trimesh
 import logging
-from tsr.evaluation import calculate_metrics, calculate_f1_score, calculate_chamfer_distance, calculate_iou
+from tsr.evaluation import (
+    _nearest_tangent_space_mean_distance,
+    calculate_metrics,
+    calculate_f1_score,
+    calculate_chamfer_distance,
+    calculate_iou,
+)
 import sys
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -88,6 +94,38 @@ def test_individual_metrics():
     # Test IoU
     iou = calculate_iou(pred_mesh, gt_mesh)
     print(f"IoU Score (synthetic): {iou:.4f}")
+
+    # Test directed TMD point matrix behavior.
+    # Nearest point must be selected by Euclidean distance before tangent projection.
+    source_points = np.array([[0.0, 0.0, 0.0]])
+    source_normals = np.array([[0.0, 0.0, 1.0]])
+    target_points = np.array([
+        [0.0, 100.0, 0.0],
+        [0.1, 0.0, 1.0],
+    ])
+    tmd_directed = _nearest_tangent_space_mean_distance(source_points, source_normals, target_points)
+    print(f"Directed TMD point matrix (synthetic): {tmd_directed:.4f}")
+    assert np.isclose(tmd_directed, 0.1), "TMD should use Euclidean nearest neighbor before tangent projection"
+
+    # Test no-reference estimates fill every displayed metric.
+    no_ref_mesh = trimesh.creation.icosphere(subdivisions=3)
+    no_ref_metrics = calculate_metrics(no_ref_mesh)
+    displayed_metric_keys = [
+        "f1_score",
+        "uniform_hausdorff_distance",
+        "tangent_space_mean_distance",
+        "chamfer_distance",
+        "iou_score",
+    ]
+    for key in displayed_metric_keys:
+        assert np.isfinite(no_ref_metrics[key]), f"No-reference metric {key} should be finite"
+
+    print("No-reference estimates (synthetic):")
+    print(f"  F1: {no_ref_metrics['f1_score']:.4f}")
+    print(f"  UHD: {no_ref_metrics['uniform_hausdorff_distance']:.4f}")
+    print(f"  TMD: {no_ref_metrics['tangent_space_mean_distance']:.4f}")
+    print(f"  CD: {no_ref_metrics['chamfer_distance']:.4f}")
+    print(f"  IoU: {no_ref_metrics['iou_score']:.4f}")
 
 def main():
     parser = argparse.ArgumentParser(description="Test the 3D model evaluation metrics.")

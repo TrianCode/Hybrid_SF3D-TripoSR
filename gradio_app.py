@@ -1,5 +1,6 @@
 import logging
 import os
+import sys
 import tempfile
 import time
 
@@ -42,8 +43,30 @@ model.to(device)
 
 rembg_session = rembg.new_session()
 
+sf3d_model = None
+sf3d_repo_path = os.environ.get("SF3D_REPO", os.path.join("..", "stable-fast-3d"))
+sf3d_device = "cpu" if os.name == "nt" else device
+
 # Global storage for historical metrics to enable comparison
 metrics_history = []
+
+def is_finite_metric(value):
+    try:
+        return np.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+def metric_output_value(metrics, key, default=0.0):
+    value = metrics.get(key, default)
+    return float(value) if is_finite_metric(value) else None
+
+def format_metric(metrics, key, label, unavailable_text=None):
+    value = metrics.get(key)
+    if is_finite_metric(value):
+        return f"{label}: {float(value):.4f}\n"
+    if unavailable_text is not None:
+        return f"{label}: {unavailable_text}\n"
+    return ""
 
 def create_metrics_radar_chart(current_metrics):
     """Create a radar chart comparing the current metrics with historical averages"""
@@ -56,8 +79,10 @@ def create_metrics_radar_chart(current_metrics):
         'iou_score': {'display': 'IoU', 'invert': False}
     }
     
-    # Filter metrics_to_show to only include keys that exist in current_metrics
-    available_metrics = {k: v for k, v in metrics_to_show.items() if k in current_metrics}
+    available_metrics = {
+        k: v for k, v in metrics_to_show.items()
+        if k in current_metrics and is_finite_metric(current_metrics[k])
+    }
     
     # If we have no available metrics or no historical metrics, return empty chart
     if not available_metrics or len(metrics_history) == 0:
@@ -76,9 +101,12 @@ def create_metrics_radar_chart(current_metrics):
     avg_metrics = {}
     for metric_name in available_metrics.keys():
         # Check if all historical metrics have this key
-        valid_hist = [hist for hist in metrics_history if metric_name in hist]
+        valid_hist = [
+            hist for hist in metrics_history
+            if metric_name in hist and is_finite_metric(hist[metric_name])
+        ]
         if valid_hist:
-            avg_metrics[metric_name] = sum(hist[metric_name] for hist in valid_hist) / len(valid_hist)
+            avg_metrics[metric_name] = sum(float(hist[metric_name]) for hist in valid_hist) / len(valid_hist)
         else:
             # If no historical data has this metric, use current value
             avg_metrics[metric_name] = current_metrics[metric_name]
@@ -92,16 +120,20 @@ def create_metrics_radar_chart(current_metrics):
     
     for metric_name, config in available_metrics.items():
         # Get raw values
-        current_val = current_metrics[metric_name]
-        avg_val = avg_metrics[metric_name]
+        current_val = float(current_metrics[metric_name])
+        avg_val = float(avg_metrics[metric_name])
         
         # For metrics where lower is better, invert for visualization
         if config['invert']:
             # Use a simple inversion formula for normalized values
             # Map to 0-1 scale where 1 is better
             max_val = max(current_val, avg_val) * 1.2  # 20% buffer
-            current_values.append(1 - (current_val / max_val))
-            history_values.append(1 - (avg_val / max_val))
+            if max_val <= 0:
+                current_values.append(1.0)
+                history_values.append(1.0)
+            else:
+                current_values.append(1 - (current_val / max_val))
+                history_values.append(1 - (avg_val / max_val))
         else:
             current_values.append(current_val)
             history_values.append(avg_val)
@@ -149,8 +181,10 @@ def create_metrics_bar_chart(current_metrics):
         'iou_score': {'display': 'IoU (↑)', 'color': 'blue'}
     }
     
-    # Filter to only include metrics that exist in current_metrics
-    available_metrics = {k: v for k, v in metrics_to_show.items() if k in current_metrics}
+    available_metrics = {
+        k: v for k, v in metrics_to_show.items()
+        if k in current_metrics and is_finite_metric(current_metrics[k])
+    }
     
     if not available_metrics:
         # Create an empty figure with a message if no metrics available
@@ -184,9 +218,8 @@ def create_metrics_bar_chart(current_metrics):
         xaxis_title="Metric",
         yaxis_title="Value",
         yaxis=dict(
-            title="Value",
-            titlefont_size=16,
-            tickfont_size=14,
+            title=dict(text="Value", font=dict(size=16)),
+            tickfont=dict(size=14),
         )
     )
     
@@ -221,6 +254,44 @@ def preprocess(input_image, do_remove_background, foreground_ratio):
         image = image.resize(new_size, Image.Resampling.LANCZOS)
         
     return image
+
+
+def preprocess_rgba(input_image, do_remove_background, foreground_ratio):
+    if do_remove_background:
+        image = input_image.convert("RGB")
+        image = remove_background(image, rembg_session)
+        image = resize_foreground(image, foreground_ratio)
+    else:
+        image = input_image.convert("RGBA")
+
+    max_size = 512
+    if max(image.size) > max_size:
+        ratio = max_size / max(image.size)
+        new_size = tuple(int(dim * ratio) for dim in image.size)
+        image = image.resize(new_size, Image.Resampling.LANCZOS)
+
+    return image
+
+
+def get_sf3d_model():
+    global sf3d_model
+    if sf3d_model is not None:
+        return sf3d_model
+
+    repo_abs = os.path.abspath(sf3d_repo_path)
+    if repo_abs not in sys.path:
+        sys.path.insert(0, repo_abs)
+
+    from sf3d.system import SF3D
+
+    sf3d_model = SF3D.from_pretrained(
+        "stabilityai/stable-fast-3d",
+        config_name="config.yaml",
+        weight_name="model.safetensors",
+    )
+    sf3d_model.to(sf3d_device)
+    sf3d_model.eval()
+    return sf3d_model
 
 
 def fix_model_orientation(mesh):
@@ -350,33 +421,19 @@ def generate(image, mc_resolution, reference_model=None, formats=["obj", "glb"],
         # Format metrics text
         if reference_mesh is not None:
             metrics_text = f"Metrics (compared to reference model):\n"
-            if 'f1_score' in metrics:
-                metrics_text += f"F1 Score: {metrics['f1_score']:.4f}\n"
-            if 'uniform_hausdorff_distance' in metrics:
-                metrics_text += f"Uniform Hausdorff Distance: {metrics['uniform_hausdorff_distance']:.4f}\n"
-            if 'tangent_space_mean_distance' in metrics:
-                metrics_text += f"Tangent-Space Mean Distance: {metrics['tangent_space_mean_distance']:.4f}\n"
-            if 'chamfer_distance' in metrics:
-                metrics_text += f"Chamfer Distance: {metrics['chamfer_distance']:.4f}\n"
-            if 'iou_score' in metrics:
-                metrics_text += f"IoU Score: {metrics['iou_score']:.4f}"
-            elif 'iou' in metrics:  # Check for iou key as a fallback
-                metrics_text += f"IoU Score: {metrics['iou']:.4f}"
+            metrics_text += format_metric(metrics, "f1_score", "F1 Score")
+            metrics_text += format_metric(metrics, "uniform_hausdorff_distance", "Uniform Hausdorff Distance")
+            metrics_text += format_metric(metrics, "tangent_space_mean_distance", "Tangent-Space Mean Distance", "failed to calculate")
+            metrics_text += format_metric(metrics, "chamfer_distance", "Chamfer Distance")
+            metrics_text += format_metric(metrics, "iou_score", "IoU Score").rstrip()
         else:
             metrics_text = f"Self-evaluation metrics:\n"
-            if 'f1_score' in metrics:
-                metrics_text += f"F1 Score: {metrics['f1_score']:.4f}\n"
-            if 'uniform_hausdorff_distance' in metrics:
-                metrics_text += f"Uniform Hausdorff Distance: {metrics['uniform_hausdorff_distance']:.4f}\n"
-            if 'tangent_space_mean_distance' in metrics:
-                metrics_text += f"Tangent-Space Mean Distance: {metrics['tangent_space_mean_distance']:.4f}\n"
-            if 'chamfer_distance' in metrics:
-                metrics_text += f"Chamfer Distance: {metrics['chamfer_distance']:.4f}\n"
-            if 'iou_score' in metrics:
-                metrics_text += f"IoU Score: {metrics['iou_score']:.4f}\n"
-            elif 'iou' in metrics:  # Check for iou key as a fallback
-                metrics_text += f"IoU Score: {metrics['iou']:.4f}\n"
-            metrics_text += f"Note: For more accurate metrics, provide a reference model."
+            metrics_text += format_metric(metrics, "f1_score", "Estimated F1 Score")
+            metrics_text += format_metric(metrics, "uniform_hausdorff_distance", "Estimated Uniform Hausdorff Distance")
+            metrics_text += format_metric(metrics, "tangent_space_mean_distance", "Estimated Tangent-Space Mean Distance")
+            metrics_text += format_metric(metrics, "chamfer_distance", "Estimated Chamfer Distance")
+            metrics_text += format_metric(metrics, "iou_score", "Estimated IoU Score")
+            metrics_text += f"Note: These are no-reference estimates based on mesh quality. Use a reference mesh for true reconstruction metrics."
         
         # Save files with permanent paths
         rv = []
@@ -398,12 +455,12 @@ def generate(image, mc_resolution, reference_model=None, formats=["obj", "glb"],
         
         # Add metrics to return values
         rv.extend([
-            metrics.get("f1_score", 0.0),
-            metrics.get("uniform_hausdorff_distance", 0.0),
-            metrics.get("tangent_space_mean_distance", 0.0),
-            metrics.get("chamfer_distance", 0.0),
+            metric_output_value(metrics, "f1_score"),
+            metric_output_value(metrics, "uniform_hausdorff_distance"),
+            metric_output_value(metrics, "tangent_space_mean_distance"),
+            metric_output_value(metrics, "chamfer_distance"),
             # Try iou_score first, then fall back to iou if needed
-            metrics.get("iou_score", metrics.get("iou", 0.0)),
+            metric_output_value(metrics, "iou_score", metric_output_value(metrics, "iou")),
             metrics_text,
             radar_chart,
             bar_chart
@@ -422,6 +479,112 @@ def generate(image, mc_resolution, reference_model=None, formats=["obj", "glb"],
             raise gr.Error(f"Generation error: {str(e)}")
     except Exception as e:
         raise gr.Error(f"Error: {str(e)}")
+
+
+def generate_from_ui(
+    input_image,
+    do_remove_background,
+    foreground_ratio,
+    backend,
+    mc_resolution,
+    reference_model=None,
+    model_quality="Standar",
+    texture_quality=7,
+    smoothing_factor=0.3,
+):
+    processed = preprocess(input_image, do_remove_background, foreground_ratio)
+    output_dir = os.path.join(os.getcwd(), "outputs")
+    os.makedirs(output_dir, exist_ok=True)
+    timestamp = time.strftime("%Y%m%d_%H%M%S")
+
+    obj_path = None
+    glb_path = None
+    metrics_payload = None
+
+    if backend in ["TripoSR", "Hybrid"]:
+        formats = ["obj", "glb"] if backend == "TripoSR" else ["obj"]
+        triposr_result = generate(
+            processed,
+            mc_resolution,
+            reference_model,
+            formats,
+            model_quality,
+            texture_quality,
+            smoothing_factor,
+        )
+        obj_path = triposr_result[0]
+        if backend == "TripoSR":
+            glb_path = triposr_result[1]
+            metrics_payload = triposr_result[2:]
+        else:
+            metrics_payload = triposr_result[1:]
+
+    if backend in ["SF3D", "Hybrid"]:
+        sf3d_input = preprocess_rgba(input_image, do_remove_background, foreground_ratio)
+        sf3d = get_sf3d_model()
+        bake_resolution = max(256, min(1024, int(texture_quality) * 128))
+
+        try:
+            with torch.inference_mode():
+                sf3d_mesh, _ = sf3d.run_image(
+                    sf3d_input,
+                    bake_resolution=bake_resolution,
+                    remesh="none",
+                    vertex_count=-1,
+                )
+        except NotImplementedError as exc:
+            if "texture_baker_cpp::rasterize" not in str(exc) or "CUDA" not in str(exc):
+                raise
+
+            global sf3d_device
+            sf3d_device = "cpu"
+            sf3d.to(sf3d_device)
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+            with torch.inference_mode():
+                sf3d_mesh, _ = sf3d.run_image(
+                    sf3d_input,
+                    bake_resolution=bake_resolution,
+                    remesh="none",
+                    vertex_count=-1,
+                )
+
+        glb_path = os.path.join(output_dir, f"sf3d_{timestamp}.glb")
+        sf3d_mesh.export(glb_path, include_normals=True)
+
+        if metrics_payload is None:
+            reference_mesh = None
+            if reference_model is not None:
+                reference_mesh = trimesh.load(reference_model.name)
+            metrics = calculate_metrics(sf3d_mesh, reference_mesh)
+            radar_chart = create_metrics_radar_chart(metrics)
+            bar_chart = create_metrics_bar_chart(metrics)
+            metrics_text = "SF3D metrics:\n"
+            if reference_mesh is None:
+                metrics_text += format_metric(metrics, "f1_score", "Estimated F1 Score")
+                metrics_text += format_metric(metrics, "uniform_hausdorff_distance", "Estimated Uniform Hausdorff Distance")
+                metrics_text += format_metric(metrics, "tangent_space_mean_distance", "Estimated Tangent-Space Mean Distance")
+                metrics_text += format_metric(metrics, "chamfer_distance", "Estimated Chamfer Distance")
+                metrics_text += format_metric(metrics, "iou_score", "Estimated IoU Score").rstrip()
+            else:
+                metrics_text += format_metric(metrics, "f1_score", "F1 Score")
+                metrics_text += format_metric(metrics, "uniform_hausdorff_distance", "Uniform Hausdorff Distance")
+                metrics_text += format_metric(metrics, "tangent_space_mean_distance", "Tangent-Space Mean Distance", "failed to calculate")
+                metrics_text += format_metric(metrics, "chamfer_distance", "Chamfer Distance")
+                metrics_text += format_metric(metrics, "iou_score", "IoU Score").rstrip()
+            metrics_payload = [
+                metric_output_value(metrics, "f1_score"),
+                metric_output_value(metrics, "uniform_hausdorff_distance"),
+                metric_output_value(metrics, "tangent_space_mean_distance"),
+                metric_output_value(metrics, "chamfer_distance"),
+                metric_output_value(metrics, "iou_score", metric_output_value(metrics, "iou")),
+                metrics_text,
+                radar_chart,
+                bar_chart,
+            ]
+
+    return [processed, obj_path, glb_path] + metrics_payload
 
 
 def run_example(image_pil):
@@ -482,6 +645,11 @@ Unggah gambar untuk menghasilkan model 3D dengan parameter yang dapat disesuaika
                         value=0.9,
                         step=0.05,
                         label="Foreground Ratio",
+                    )
+                    backend_mode = gr.Dropdown(
+                        ["Hybrid", "TripoSR", "SF3D"],
+                        value="Hybrid",
+                        label="Reconstruction Backend",
                     )
                     mc_resolution = gr.Slider(
                         minimum=64,
@@ -602,19 +770,12 @@ Unggah gambar untuk menghasilkan model 3D dengan parameter yang dapat disesuaika
     )
         
     submit.click(fn=check_input_image, inputs=[input_image]).success(
-        fn=preprocess,
-        inputs=[input_image, do_remove_background, foreground_ratio],
-        outputs=[processed_image],
-    ).success(
-        fn=lambda img, rb, fr, mc, rm, mq, tq, sf: 
-            generate(
-                preprocess(img, rb, fr),
-                mc, rm, ["obj", "glb"], mq, tq, sf
-            ),
+        fn=generate_from_ui,
         inputs=[
             input_image, 
             do_remove_background, 
             foreground_ratio,
+            backend_mode,
             mc_resolution,
             reference_model,
             model_quality,
@@ -622,6 +783,7 @@ Unggah gambar untuk menghasilkan model 3D dengan parameter yang dapat disesuaika
             smoothing_factor
         ],
         outputs=[
+            processed_image,
             output_model_obj, 
             output_model_glb,
             f1_metric,
@@ -645,8 +807,12 @@ if __name__ == '__main__':
     parser.add_argument("--listen", action='store_true', help="launch gradio with 0.0.0.0 as server name")
     parser.add_argument("--share", action='store_true', help="make the UI accessible through gradio.live")
     parser.add_argument("--queuesize", type=int, default=1, help="launch gradio queue max_size")
+    parser.add_argument("--sf3d-repo", type=str, default=sf3d_repo_path, help="Path to local stable-fast-3d repo")
+    parser.add_argument("--sf3d-device", type=str, default=sf3d_device, help="Device for SF3D, usually cpu on Windows")
     
     args = parser.parse_args()
+    sf3d_repo_path = args.sf3d_repo
+    sf3d_device = args.sf3d_device
     
     # Configure queue before launch
     interface.queue(max_size=args.queuesize)
@@ -663,9 +829,16 @@ if __name__ == '__main__':
             server_name="0.0.0.0" if args.listen else None,
             share=args.share,
             auth=auth,
-            debug=True  # Add debug mode to see more detailed errors
+            debug=True,  # Add debug mode to see more detailed errors
+            show_api=False,
         )
     except Exception as e:
         print(f"Failed to launch interface: {str(e)}")
-        # Fallback to basic launch if custom configuration fails
-        interface.launch()
+        # Fallback keeps the same important launch flags instead of dropping share/port.
+        interface.launch(
+            server_port=args.port,
+            server_name="0.0.0.0" if args.listen else None,
+            share=args.share,
+            auth=auth,
+            show_api=False,
+        )

@@ -1,70 +1,236 @@
-# TripoSR <a href="https://huggingface.co/stabilityai/TripoSR"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Model_Card-Huggingface-orange"></a> <a href="https://huggingface.co/spaces/stabilityai/TripoSR"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Gradio%20Demo-Huggingface-orange"></a> <a href="https://huggingface.co/papers/2403.02151"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Paper-Huggingface-orange"></a> <a href="https://arxiv.org/abs/2403.02151"><img src="https://img.shields.io/badge/Arxiv-2403.02151-B31B1B.svg"></a> <a href="https://discord.gg/mvS9mCfMnQ"><img src="https://img.shields.io/badge/Discord-%235865F2.svg?logo=discord&logoColor=white"></a>
+# Hybrid SF3D-TripoSR
 
-<div align="center">
-  <img src="figures/Topeng02" alt="Topeng02">
-  <img src="figures/Topeng01" alt="Topeng01">
-  <img src="figures/Topeng03" alt="Topeng03">
-</div>
+Hybrid SF3D-TripoSR adalah aplikasi lokal untuk membuat model 3D dari satu gambar dengan dua backend:
 
-This is the official codebase for **TripoSR**, a state-of-the-art open-source model for **fast** feedforward 3D reconstruction from a single image, collaboratively developed by [Tripo AI](https://www.tripo3d.ai/) and [Stability AI](https://stability.ai/).
-<br><br>
-Leveraging the principles of the [Large Reconstruction Model (LRM)](https://yiconghong.me/LRM/), TripoSR brings to the table key advancements that significantly boost both the speed and quality of 3D reconstruction. Our model is distinguished by its ability to rapidly process inputs, generating high-quality 3D models in less than 0.5 seconds on an NVIDIA A100 GPU. TripoSR has exhibited superior performance in both qualitative and quantitative evaluations, outperforming other open-source alternatives across multiple public datasets. The figures below illustrate visual comparisons and metrics showcasing TripoSR's performance relative to other leading models. Details about the model architecture, training process, and comparisons can be found in this [technical report](https://arxiv.org/abs/2403.02151).
+- **TripoSR** untuk rekonstruksi mesh cepat dari image input.
+- **Stable Fast 3D (SF3D)** untuk output GLB bertekstur/UV.
+- **Hybrid** sebagai mode default Gradio, menjalankan TripoSR dan SF3D pada input yang sama.
 
-<!--
-<div align="center">
-  <img src="figures/comparison800.gif" alt="Teaser Video">
-</div>
--->
-<p align="center">
-    <img width="400" src="figures/Diagram01"/>
-    <img width="400" src="figures/Diagram02"/>
-</p>
+> Catatan: hybrid di repo ini adalah hybrid pada level inference/pipeline. Model neural TripoSR dan SF3D tidak digabung atau dilatih ulang menjadi satu checkpoint.
 
-The model is released under the MIT license, which includes the source code, pretrained models, and an interactive online demo. Our goal is to empower researchers, developers, and creatives to push the boundaries of what's possible in 3D generative AI and 3D content creation.
+## Fitur
 
-## Getting Started
-### Installation
-- Python >= 3.8
-- Install CUDA if available
-- Install PyTorch according to your platform: [https://pytorch.org/get-started/locally/](https://pytorch.org/get-started/locally/) **[Please make sure that the locally-installed CUDA major version matches the PyTorch-shipped CUDA major version. For example if you have CUDA 11.x installed, make sure to install PyTorch compiled with CUDA 11.x.]**
-- Update setuptools by `pip install --upgrade setuptools`
-- Install other dependencies by `pip install -r requirements.txt`
+- Gradio UI lokal di `http://127.0.0.1:7860`
+- Backend selector: `Hybrid`, `TripoSR`, atau `SF3D`
+- Background removal dengan `rembg`
+- Export OBJ dan GLB ke folder `outputs/`
+- Reference model opsional untuk metrik evaluasi asli
+- No-reference estimated metrics untuk F1, UHD, TMD, CD, dan IoU
+- Kontrol kualitas model, resolusi marching cubes, texture quality, dan smoothing
 
-### Manual Inference
-```sh
-python run.py examples/chair.png --output-dir output/
+## Setup
+
+Gunakan Python 3.8+; environment proyek ini sudah biasa dijalankan dengan Python 3.11.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\activate
+pip install --upgrade setuptools
+pip install -r requirements.txt
 ```
-This will save the reconstructed 3D model to `output/`. You can also specify more than one image path separated by spaces. The default options takes about **6GB VRAM** for a single image input.
 
-If you would like to output a texture instead of vertex colors, use the `--bake-texture` option. You may also use `--texture-resolution` to specify the resolution in pixels of the output texture.
+Jika memakai GPU, pastikan versi CUDA lokal cocok dengan build PyTorch yang terpasang.
 
-For detailed usage of this script, use `python run.py --help`.
+## Setup SF3D
 
-### Local Gradio App
-```sh
-python gradio_app.py
+SF3D memakai repo/package terpisah. Clone repo resmi SF3D di sebelah folder proyek ini:
+
+```powershell
+git clone https://github.com/Stability-AI/stable-fast-3d ..\stable-fast-3d
+cd ..\stable-fast-3d
+pip install -r requirements.txt
+```
+
+Model `stabilityai/stable-fast-3d` dapat memerlukan akses Hugging Face:
+
+```powershell
+huggingface-cli login
+```
+
+Di Windows, jika package lokal SF3D bermasalah saat build, install tanpa build isolation:
+
+```powershell
+pip install --no-build-isolation .\texture_baker
+pip install --no-build-isolation .\uv_unwrapper
+```
+
+Path SF3D default di aplikasi adalah:
+
+```text
+..\stable-fast-3d
+```
+
+Jika repo SF3D ada di lokasi lain, jalankan Gradio dengan:
+
+```powershell
+.\.venv\Scripts\python.exe gradio_app.py --sf3d-repo "D:\path\to\stable-fast-3d"
+```
+
+## Menjalankan Gradio
+
+```powershell
+.\.venv\Scripts\python.exe gradio_app.py --port 7860
+```
+
+Buka:
+
+```text
+http://127.0.0.1:7860
+```
+
+Untuk akses dari device lain di jaringan lokal:
+
+```powershell
+.\.venv\Scripts\python.exe gradio_app.py --listen --port 7860
+```
+
+## Mode Backend
+
+### Hybrid
+
+Mode default di UI.
+
+- Menjalankan TripoSR untuk output OBJ.
+- Menjalankan SF3D untuk output GLB.
+- Cocok untuk membandingkan hasil cepat TripoSR dan hasil textured SF3D.
+
+### TripoSR
+
+- Menghasilkan OBJ dan GLB dari pipeline TripoSR.
+- Lebih ringan dan cepat.
+
+### SF3D
+
+- Menghasilkan GLB dari Stable Fast 3D.
+- Di Windows, aplikasi default memakai SF3D di CPU untuk menghindari masalah build CUDA pada texture baker.
+
+## Output
+
+File hasil generate disimpan ke:
+
+```text
+outputs/
+```
+
+Contoh nama output:
+
+```text
+outputs/model_YYYYMMDD_HHMMSS.obj
+outputs/model_YYYYMMDD_HHMMSS.glb
+outputs/sf3d_YYYYMMDD_HHMMSS.glb
+```
+
+## Metrik Evaluasi
+
+UI menampilkan:
+
+- **F1 Score**: semakin tinggi semakin baik.
+- **Uniform Hausdorff Distance (UHD)**: semakin kecil semakin baik.
+- **Tangent-Space Mean Distance (TMD)**: semakin kecil semakin baik.
+- **Chamfer Distance (CD)**: semakin kecil semakin baik.
+- **IoU Score**: semakin tinggi semakin baik.
+
+### Dengan Reference Model
+
+Jika upload reference model, metrik dihitung sebagai metrik perbandingan rekonstruksi:
+
+- Mesh prediksi dan reference dinormalisasi ke pusat/skala yang sama.
+- F1, UHD, CD memakai nearest-neighbor point sampling.
+- TMD memakai nearest point dari distance matrix lalu displacement diproyeksikan ke tangent plane.
+- IoU memakai voxel overlap setelah normalisasi.
+
+Ini mode yang paling benar untuk evaluasi akademik/kuantitatif.
+
+### Tanpa Reference Model
+
+Jika tidak ada reference model, UI tetap mengisi semua metrik sebagai **Estimated** no-reference metrics.
+
+Estimasi ini berbasis kualitas mesh, antara lain:
+
+- jumlah vertices/faces
+- watertight
+- manifold/winding consistency
+- regularity
+- area uniformity
+- proporsi bounding box
+- volume relatif mesh
+
+Nilai estimasi dibuat agar mudah dibaca di UI:
+
+```text
+Estimated F1 / IoU: lebih tinggi lebih baik
+Estimated UHD / TMD / CD: lebih kecil lebih baik
+```
+
+Estimasi no-reference berguna untuk feedback cepat, tetapi bukan pengganti metrik ground-truth. Untuk evaluasi yang benar-benar akurat, gunakan reference model.
+
+## CLI Hybrid Runner
+
+Selain Gradio, repo ini juga punya runner CLI:
+
+```powershell
+.\.venv\Scripts\python.exe hybrid_run.py examples\tapel-barong1.png --backend both --output-dir output_hybrid
+```
+
+Mode backend:
+
+```powershell
+.\.venv\Scripts\python.exe hybrid_run.py examples\tapel-barong1.png --backend triposr
+.\.venv\Scripts\python.exe hybrid_run.py examples\tapel-barong1.png --backend sf3d
+.\.venv\Scripts\python.exe hybrid_run.py examples\tapel-barong1.png --backend both
+```
+
+Output CLI:
+
+```text
+output_hybrid\0\triposr\mesh.obj
+output_hybrid\0\sf3d\mesh.glb
 ```
 
 ## Troubleshooting
-> AttributeError: module 'torchmcubes_module' has no attribute 'mcubes_cuda'
 
-or
+### Gradio lama masih memakai kode lama
 
-> torchmcubes was not compiled with CUDA support, use CPU version instead.
+Restart proses Python yang menjalankan Gradio, lalu jalankan ulang:
 
-This is because `torchmcubes` is compiled without CUDA support. Please make sure that 
+```powershell
+.\.venv\Scripts\python.exe gradio_app.py --port 7860
+```
 
-- The locally-installed CUDA major version matches the PyTorch-shipped CUDA major version. For example if you have CUDA 11.x installed, make sure to install PyTorch compiled with CUDA 11.x.
-- `setuptools>=49.6.0`. If not, upgrade by `pip install --upgrade setuptools`.
+### SF3D tidak ditemukan
 
-Then re-install `torchmcubes` by:
+Pastikan repo SF3D ada di `..\stable-fast-3d`, atau jalankan dengan:
 
-```sh
+```powershell
+.\.venv\Scripts\python.exe gradio_app.py --sf3d-repo "D:\path\to\stable-fast-3d"
+```
+
+### CUDA / torchmcubes error
+
+Pastikan CUDA lokal cocok dengan versi CUDA PyTorch. Jika `torchmcubes` tidak punya CUDA support:
+
+```powershell
 pip uninstall torchmcubes
 pip install git+https://github.com/tatsy/torchmcubes.git
 ```
 
+### Out of memory
+
+Coba:
+
+- turunkan `Resolusi Marching Cubes`
+- pilih kualitas `Konsep`
+- turunkan texture quality
+- gunakan backend TripoSR saja
+
+## Referensi
+
+- TripoSR: https://huggingface.co/stabilityai/TripoSR
+- TripoSR paper: https://arxiv.org/abs/2403.02151
+- Stable Fast 3D: https://github.com/Stability-AI/stable-fast-3d
+
 ## Citation
+
 ```BibTeX
 @article{TripoSR2024,
   title={TripoSR: Fast 3D Object Reconstruction from a Single Image},

@@ -1,85 +1,125 @@
-# 3D Model Evaluation Metrics in TripoSR
+# Evaluation Metrics
 
-This document explains the evaluation metrics used in the TripoSR interface to assess the quality of generated 3D models.
+This project reports reconstruction metrics in two modes:
 
-## Comparison Metrics
+- **Reference mode**: a user uploads a reference mesh. Metrics are calculated by comparing the generated mesh to that reference.
+- **No-reference mode**: no reference mesh is provided. The UI reports estimated metrics derived from mesh quality signals.
 
-These metrics evaluate the quality of reconstruction by comparing the generated model to an ideal model (when available).
+Reference mode is the correct mode for quantitative evaluation. No-reference mode is intended for quick feedback in the Gradio UI.
 
-### 1. F1-Score
+## Metrics Shown In The UI
 
-- **Description**: Combines precision and recall to measure how accurately the model's surface points match those of an ideal model.
-- **Range**: 0.0 to 1.0 (higher is better)
-- **Interpretation**: A score close to 1.0 indicates that the model's surface points are well-positioned.
-- **Note**: In the absence of a ground truth model, this score provides an estimate based on statistical analysis of the model's consistency.
+### F1 Score
 
-### 2. Uniform Hausdorff Distance (UHD)
+- Range: `0.0` to `1.0`
+- Higher is better.
+- With a reference mesh, this is computed from precision and recall over nearest-neighbor surface samples.
+- Without a reference mesh, this is shown as **Estimated F1 Score** and is based on mesh quality.
 
-- **Description**: Measures the maximum distance between points in the predicted mesh and an ideal mesh. Specifically, it calculates the maximum of all minimum distances between points.
-- **Range**: 0.0 to ∞ (lower is better)
-- **Interpretation**: A value close to 0 indicates that even the most distant points between the surfaces are close, suggesting high shape similarity.
-- **Note**: Without ground truth, this metric estimates the maximum deviation from a simplified version of the mesh.
-- **Mathematical definition**: UHD = max(max(min(d(p, gt)) for p in predicted), max(min(d(gt, p)) for gt in ground_truth))
+### Uniform Hausdorff Distance (UHD)
 
-### 3. Tangent-Space Mean Distance (TMD)
+- Range: `0.0` to infinity
+- Lower is better.
+- With a reference mesh, this is the maximum of the directed nearest-neighbor distances between sampled surfaces.
+- Without a reference mesh, this is shown as **Estimated Uniform Hausdorff Distance**.
 
-- **Description**: Measures the average distance between points when projected onto the tangent plane, emphasizing local surface alignment rather than global positioning.
-- **Range**: 0.0 to ∞ (lower is better)
-- **Interpretation**: A value close to 0 indicates that the model's surfaces have similar local geometric properties as the ground truth.
-- **Note**: This metric is more sensitive to fine geometric details than purely point-based metrics.
-- **Mathematical definition**: The average of distances between points after projecting displacements to tangent spaces.
+Reference formula:
 
-### 4. Chamfer Distance (CD)
+```text
+UHD(P, G) = max(
+  max_p min_g ||p - g||,
+  max_g min_p ||g - p||
+)
+```
 
-- **Description**: Measures the average distance between points in the predicted mesh and an ideal mesh.
-- **Range**: 0.0 to ∞ (lower is better)
-- **Interpretation**: A value close to 0 indicates that the model's surfaces closely align with expected positions.
-- **Note**: Without ground truth, this metric estimates spatial consistency of the model.
+### Tangent-Space Mean Distance (TMD)
 
-### 5. Intersection over Union (IoU)
+- Range: `0.0` to infinity
+- Lower is better.
+- With a reference mesh, this measures nearest-neighbor displacement projected into the tangent plane.
+- Without a reference mesh, this is shown as **Estimated Tangent-Space Mean Distance**.
 
-- **Description**: Measures volumetric overlap between the predicted 3D model and an ideal model.
-- **Range**: 0.0 to 1.0 (higher is better)
-- **Interpretation**: A score close to 1.0 indicates good volume representation compared to the expected result.
-- **Note**: In the current implementation, this is an approximation based on volume comparison.
+The implementation first selects the nearest point using the Euclidean point distance matrix, then projects the displacement:
+
+```text
+d_tangent(p, q) = ||(I - n n^T)(q_nearest - p)||
+```
+
+The symmetric TMD is:
+
+```text
+TMD(P, G) = 0.5 * (mean_p d_tangent(p, G) + mean_g d_tangent(g, P))
+```
+
+This avoids the incorrect behavior where a far-away point could be selected only because its tangent-projected distance was small.
+
+### Chamfer Distance (CD)
+
+- Range: `0.0` to infinity
+- Lower is better.
+- With a reference mesh, this is the sum of mean directed nearest-neighbor surface distances.
+- Without a reference mesh, this is shown as **Estimated Chamfer Distance**.
+
+Reference formula:
+
+```text
+CD(P, G) = mean_p min_g ||p - g|| + mean_g min_p ||g - p||
+```
+
+### IoU Score
+
+- Range: `0.0` to `1.0`
+- Higher is better.
+- With a reference mesh, this is voxel overlap after normalizing both meshes to the same center and scale.
+- Without a reference mesh, this is shown as **Estimated IoU Score** and is based on mesh quality.
+
+## Reference Mode Details
+
+When a reference mesh is provided:
+
+1. The predicted and reference meshes are converted from `Scene` to `Trimesh` when needed.
+2. Both meshes are centered and scaled by their largest bounding-box extent.
+3. Surface points are sampled from both meshes.
+4. F1, UHD, and CD use nearest-neighbor search with `scipy.spatial.cKDTree`.
+5. TMD samples face normals and uses Euclidean nearest-neighbor pairing before tangent projection.
+6. IoU voxelizes both normalized meshes and computes overlap/union of occupied cells.
+
+This normalization makes the metrics less sensitive to global translation or scale differences.
+
+## No-Reference Estimated Metrics
+
+When no reference mesh is provided, true reconstruction metrics cannot be computed. The app therefore reports estimated metrics using mesh-health signals:
+
+- vertex and face count
+- watertightness
+- manifold/winding consistency
+- face area uniformity
+- vertex-neighborhood regularity
+- bounding-box balance
+- relative mesh volume
+
+The estimated scores are mapped to UI-friendly ranges:
+
+```text
+Estimated F1 / IoU: higher is better
+Estimated UHD / TMD / CD: lower is better
+```
+
+These estimates are useful for fast visual feedback and comparisons between generated outputs from the same workflow. They should not be used as academic ground-truth metrics.
 
 ## Mesh Quality Metrics
 
-These metrics evaluate inherent properties of the generated mesh, independent of any reference model.
+The app also reports intrinsic mesh properties:
 
-### 1. Vertex and Face Count
+- **Vertices**: number of mesh vertices.
+- **Faces**: number of mesh faces.
+- **Watertight**: whether the mesh forms a closed surface.
+- **Manifold**: practical manifold/winding consistency indicator.
+- **Regularity**: how close average vertex neighborhood size is to a regular mesh.
+- **Area Uniformity**: how consistent face areas are across the mesh.
 
-- **Description**: Basic statistics about mesh complexity.
-- **Interpretation**: Higher counts indicate more detailed meshes, but may also reflect unnecessary complexity.
+## Recommended Interpretation
 
-### 2. Watertight
-
-- **Description**: Indicates whether the mesh forms a closed surface without holes.
-- **Interpretation**: "Yes" indicates a properly sealed mesh suitable for 3D printing or physical simulation.
-
-### 3. Regularity
-
-- **Description**: Measures how evenly distributed the mesh vertices and faces are.
-- **Range**: 0.0 to 1.0 (higher is better)
-- **Interpretation**: Higher values indicate a more uniform, clean mesh.
-
-### 4. Area Uniformity
-
-- **Description**: Measures consistency in the size of faces across the mesh.
-- **Range**: 0.0 to 1.0 (higher is better)
-- **Interpretation**: Higher values indicate more uniform face sizes throughout the mesh.
-
-## Technical Notes
-
-- In the absence of ground truth models for comparison, the comparison metrics provide estimations based on statistical analysis of the generated mesh.
-- These metrics are computationally efficient and designed to run quickly alongside the generation process.
-- For research purposes requiring precise comparison to ground truth models, users can implement custom evaluation pipelines using the exported mesh files.
-
-## Future Enhancements
-
-Planned improvements to the evaluation system include:
-
-1. Support for user-provided reference models for direct comparison
-2. Visualization of mesh quality through heatmaps
-3. Extended metrics for texture and material quality evaluation
-4. Batch evaluation support for comparing multiple generation settings 
+- Use **reference mode** when you need real quantitative reconstruction scores.
+- Use **estimated no-reference mode** when you only need quick feedback while generating models.
+- Compare no-reference estimated values only within the same app/settings, not against external papers or datasets.
